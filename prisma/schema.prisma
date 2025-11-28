@@ -1,0 +1,150 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// Represents an application user (e.g., property manager, admin, etc.)
+model User {
+  id        String   @id @default(uuid())
+  email     String   @unique
+  name      String   // User's full name
+  password  String   // Hashed password
+  role      String   @default("PROPERTY_MANAGER") // PROPERTY_MANAGER, ADMIN, etc.
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+// Represents a real estate property containing units/apartments
+model Property {
+  id         String   @id @default(uuid())
+  name       String
+  address    String
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+  
+  units      Unit[]   // List of units in this property
+
+  @@index([updatedAt], map: "idx_property_updated_at")
+  @@index([name], map: "idx_property_name") // For fast alphabetical ordering in dropdowns
+}
+
+// Represents an individual apartment/unit, belonging to a property
+model Unit {
+  id               String   @id @default(uuid())
+  propertyId       String
+  unitNumber       String
+  door_access_code String   // SENSITIVE FIELD - must never be sent to AI
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+  
+  property         Property @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  tickets          Ticket[]             // All tickets for this unit
+  tenantUnits      TenantUnit[]         // Tenant assignments for this unit
+
+  @@index([propertyId], map: "idx_unit_property")
+}
+
+// Represents a tenant (person renting a unit)
+model Tenant {
+  id             String   @id @default(uuid())
+  name           String
+  email          String
+  personal_phone String   // SENSITIVE FIELD - must never be sent to AI
+  salary_chf     Float?   // SENSITIVE FIELD - must never be sent to AI
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  
+  tickets        Ticket[]             // Tickets submitted by this tenant
+  tenantUnits    TenantUnit[]         // Units where this tenant has lived or is living
+}
+
+// Represents a maintenance/service ticket for a specific unit and tenant
+model Ticket {
+  id            String   @id @default(uuid())
+  unitId        String
+  tenantId      String
+  title         String
+  description   String
+  status        String   @default("open")    // open, in_progress, resolved
+  criticalLevel String   @default("medium")  // low, medium, high
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  
+  unit          Unit     @relation(fields: [unitId], references: [id], onDelete: Cascade)
+  tenant        Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  statusHistory StatusHistory[]  // History of status changes for this ticket
+  ticketLogs    TicketLog[]      // All logs for this ticket (status/critical changes)
+  messages      Message[]        // All messages on this ticket
+
+  @@index([status, criticalLevel, updatedAt], map: "idx_ticket_status_critical_updated")
+  @@index([unitId, status], map: "idx_ticket_unit_status")
+  @@index([unitId, updatedAt], map: "idx_ticket_unit_updated") // Speeds up MAX(t.updatedAt) in raw SQL
+  @@index([tenantId], map: "idx_ticket_tenant")
+}
+
+// Records a history of all ticket status changes (for compatibility, analytics, and legacy reasons)
+model StatusHistory {
+  id        String   @id @default(uuid())
+  ticketId  String
+  status    String
+  createdAt DateTime @default(now())
+  
+  ticket    Ticket   @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+
+  @@index([ticketId], map: "idx_status_history_ticket")
+}
+
+// Logs any significant ticket event (status or criticalLevel change)
+model TicketLog {
+  id        String   @id @default(uuid())
+  ticketId  String
+  logType   String   // 'status' or 'criticalLevel'
+  oldValue  String?  // Previous value before change
+  newValue  String
+  createdAt DateTime @default(now())
+  
+  ticket    Ticket   @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+
+  @@index([ticketId], map: "idx_ticket_log_ticket")
+}
+
+// Represents a message sent about a ticket (internal communication, correspondence with tenant, etc.)
+model Message {
+  id        String   @id @default(uuid())
+  ticketId  String
+  subject   String
+  body      String
+  sentAt    DateTime @default(now())
+  
+  ticket    Ticket   @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+
+  @@index([ticketId], map: "idx_message_ticket")
+}
+
+// Many-to-Many relationship between Tenants and Units
+// Tracks which tenants are currently (or were) assigned to which units
+model TenantUnit {
+  id        String   @id @default(uuid())
+  tenantId  String
+  unitId    String
+  movedIn   DateTime @default(now()) // When tenant moved into this unit
+  movedOut  DateTime? // When tenant moved out (null = currently active tenant for this unit)
+  isActive  Boolean  @default(true) // Quick flag for active assignments
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  tenant    Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  unit      Unit     @relation(fields: [unitId], references: [id], onDelete: Cascade)
+  
+  @@unique([tenantId, unitId, movedIn]) // Prevent duplicate entries for same move-in date
+  @@index([unitId, isActive]) // For quick lookups of active tenants per unit
+  @@index([tenantId, isActive]) // For quick lookups of active units per tenant
+}
+
